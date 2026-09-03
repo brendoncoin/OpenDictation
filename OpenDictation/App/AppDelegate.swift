@@ -65,6 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         setupStatusItem()
         setupServices()
         setupEscapeKeyMonitor()
+        setupFnKeyMonitor()
         setupStateMachine()
         setupLocalTranscription()
         
@@ -194,6 +195,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // Start listening for permission changes (via DistributedNotificationCenter)
         permissionsManager?.startObserving()
         
+        // Event taps created before Accessibility was granted fail silently and are never
+        // retried. Re-run start() when permission arrives; both monitors are no-ops if
+        // their tap already exists.
+        permissionsManager?.accessibilityDidUpdate
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] in
+                self?.logger.info("Accessibility updated - ensuring key monitors are running")
+                EscapeKeyMonitor.shared.start()
+                FnKeyMonitor.shared.start()
+            }
+            .store(in: &cancellables)
+        
         // Log permission status on launch (no prompts - just checks)
         if let pm = permissionsManager {
             logger.debug("Accessibility granted: \(pm.isAccessibilityGranted)")
@@ -221,6 +234,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // which can desync after window corruption.
         monitor.shouldHandleEscape = { [weak self] in
             return self?.stateMachine?.state != .idle
+        }
+        
+        // Start monitoring (lives for app lifetime)
+        monitor.start()
+    }
+    
+    /// Sets up the singleton Fn (Globe) key monitor for push-to-talk dictation.
+    /// Hold Fn to start recording, release to stop and insert. Only active when the
+    /// "Hold Fn key to dictate" setting is on; the toggle hotkey keeps working regardless.
+    private func setupFnKeyMonitor() {
+        let monitor = FnKeyMonitor.shared
+        
+        monitor.isEnabled = {
+            UserDefaults.standard.bool(forKey: FnKeyMonitor.pushToTalkDefaultsKey)
+        }
+        
+        monitor.onFnDown = { [weak self] in
+            guard let sm = self?.stateMachine, sm.state == .idle else { return }
+            let context = ContextDetector.detect()
+            sm.send(.hotkeyPressed(context: context))  // Starts recording
+        }
+        
+        monitor.onFnUp = { [weak self] in
+            guard let sm = self?.stateMachine, sm.state == .recording else { return }
+            let context = ContextDetector.detect()
+            sm.send(.hotkeyPressed(context: context))  // Stops recording and transcribes
         }
         
         // Start monitoring (lives for app lifetime)

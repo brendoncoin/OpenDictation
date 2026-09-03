@@ -48,6 +48,7 @@ Open Dictation is a **headless utility** designed to fix this.
 ## Usage
 
 * **Option + Space**: Start recording.
+* **Hold 🌐 Fn** (optional, enable in Settings): push-to-talk — hold to record, release to insert. Set System Settings › Keyboard › “Press 🌐 key to” → “Do Nothing” so the key does not also trigger Emoji/macOS Dictation.
 * **Speak**: The Notch will provide visual feedback while you talk.
 * **Option + Space**: Stop recording. The transcribed text is inserted at your cursor instantly.
 * **Escape**: Cancel the current recording.

@@ -22,6 +22,9 @@ struct SettingsView: View {
     
     // MARK: - State
     
+    /// Push-to-talk: hold the Fn (Globe) key to record, release to insert
+    @AppStorage(FnKeyMonitor.pushToTalkDefaultsKey) private var fnPushToTalk: Bool = false
+    
     /// Transcription mode (local/cloud)
     @AppStorage("transcriptionMode") private var transcriptionModeRaw: String = TranscriptionMode.local.rawValue
     
@@ -58,6 +61,14 @@ struct SettingsView: View {
             // MARK: Shortcut Section
             Section {
                 KeyboardShortcuts.Recorder("Keyboard Shortcut", name: .toggleDictation)
+                
+                Toggle("Hold 🌐 Fn key to dictate", isOn: $fnPushToTalk)
+                
+                Text(fnPushToTalk
+                     ? "Hold Fn to record, release to insert. In System Settings › Keyboard set “Press 🌐 key to” → “Do Nothing” so the key does not also open Emoji or macOS Dictation."
+                     : "Push-to-talk alternative to the toggle shortcut above.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
             }
             
             // MARK: General Settings Section
