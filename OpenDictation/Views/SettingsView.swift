@@ -24,6 +24,7 @@ struct SettingsView: View {
     
     /// Push-to-talk: hold the Fn (Globe) key to record, release to insert
     @AppStorage(FnKeyMonitor.pushToTalkDefaultsKey) private var fnPushToTalk: Bool = false
+    @AppStorage(ListeningMarkerService.enabledDefaultsKey) private var showListeningMarker: Bool = true
     
     /// Transcription mode (local/cloud)
     @AppStorage("transcriptionMode") private var transcriptionModeRaw: String = TranscriptionMode.local.rawValue
@@ -69,8 +70,10 @@ struct SettingsView: View {
                      : "Push-to-talk alternative to the toggle shortcut above.")
                     .font(.caption)
                     .foregroundColor(.secondary)
+
+                Toggle("Show 👂 at cursor while listening", isOn: $showListeningMarker)
             }
-            
+
             // MARK: General Settings Section
             Section {
                 LaunchAtLogin.Toggle("Launch at Login")

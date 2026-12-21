@@ -27,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var permissionsManager: PermissionsManager?
     private var notchPanel: NotchOverlayPanel?
     private var textInsertionService: TextInsertionService?
+    private var listeningMarkerService: ListeningMarkerService?
     private var dictationHistoryService: DictationHistoryService?
     private var audioFeedbackService: AudioFeedbackService?
     private var hotkeyService: HotkeyService?
@@ -187,6 +188,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         
         textInsertionService = TextInsertionService()
+        listeningMarkerService = ListeningMarkerService()
         dictationHistoryService = DictationHistoryService.shared
         audioFeedbackService = AudioFeedbackService()
         hotkeyService = HotkeyService()
@@ -401,6 +403,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 return .failed("Text delivery unavailable.")
             }
 
+            // Delete the 👂 marker first so the text lands where the marker was.
+            self.listeningMarkerService?.remove()
             let result = service.insertText(text)
             if let entryID = self.activeHistoryEntryID {
                 self.dictationHistoryService?.markDelivery(id: entryID, result: result)
@@ -539,12 +543,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     self?.playFeedbackAndRestoreVolume { $0.playSuccessSound() }
                     self?.notchPanel?.setVisualState(.copiedToClipboard)
                 case .error:
+                    self?.listeningMarkerService?.remove()
                     self?.playFeedbackAndRestoreVolume { $0.playErrorSound() }
                     self?.notchPanel?.setVisualState(.error)
                 case .empty:
+                    self?.listeningMarkerService?.remove()
                     self?.playFeedbackAndRestoreVolume { $0.playEmptySound() }
                     self?.notchPanel?.setVisualState(.empty)
                 case .cancelled:
+                    self?.listeningMarkerService?.remove()
                     // No sound for cancel, just restore
                     self?.audioFeedbackService?.restoreVolume()
                 default:
@@ -643,6 +650,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             recordingService?.stopRecording()
             recordingService?.deleteRecording()
             
+            listeningMarkerService?.remove()
+
             // Restore audio volume
             audioFeedbackService?.restoreVolume()
             
@@ -679,6 +688,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         do {
             try recordingService?.startRecording()
             logger.debug("Recording started")
+            if ListeningMarkerService.isEnabled {
+                listeningMarkerService?.insert()
+            }
         } catch {
             logger.error("Failed to start recording: \(error.localizedDescription)")
             // Trigger error state
