@@ -30,6 +30,8 @@ final class RecordingService: NSObject, ObservableObject {
     // MARK: - Singleton
     
     static let shared = RecordingService()
+    static let useBuiltInMicrophoneDefaultsKey = "useBuiltInMicrophone"
+    static let useBuiltInMicrophoneDefault = true
     
     // MARK: - Logger
     
@@ -58,6 +60,7 @@ final class RecordingService: NSObject, ObservableObject {
     // MARK: - Private Properties
     
     private var audioRecorder: AVAudioRecorder?
+    private var builtInRecorder: BuiltInMicrophoneRecorder?
     private var levelTimer: Timer?
     private var recordingURL: URL?
     
@@ -79,20 +82,35 @@ final class RecordingService: NSObject, ObservableObject {
             throw RecordingError.microphonePermissionDenied
         }
         
-        // Stop any existing recording and clean up
-        if audioRecorder != nil {
-            logger.info("Stopping previous recording")
-            audioRecorder?.stop()
-            audioRecorder = nil
+        if audioRecorder != nil || builtInRecorder != nil {
+            stopRecording()
+            deleteRecording()
         }
-        stopLevelMetering()
         
         // Create temporary file URL - use .wav extension for LinearPCM
         let tempDir = FileManager.default.temporaryDirectory
         let fileName = "dictation_\(UUID().uuidString).wav"
         let url = tempDir.appendingPathComponent(fileName)
+        let useBuiltInMicrophone = UserDefaults.standard.object(forKey: Self.useBuiltInMicrophoneDefaultsKey) as? Bool
+            ?? Self.useBuiltInMicrophoneDefault
+
+        if useBuiltInMicrophone && BuiltInMicrophoneRecorder.isUsingBluetoothAirPods() {
+            do {
+                builtInRecorder = try BuiltInMicrophoneRecorder(url: url)
+            } catch {
+                try? FileManager.default.removeItem(at: url)
+                throw RecordingError.setupFailed(error)
+            }
+        } else {
+            try startSystemRecording(at: url)
+        }
+
         recordingURL = url
-        
+        startLevelMetering()
+        logger.info("Recording started: \(url.path)")
+    }
+
+    private func startSystemRecording(at url: URL) throws {
         // Recording settings - LinearPCM (WAV) at 16kHz mono
         // This is the native format for Whisper and most reliable across platforms
         // Reference: whisper.cpp uses exactly these settings
@@ -108,29 +126,26 @@ final class RecordingService: NSObject, ObservableObject {
         
         // Create recorder
         do {
-            audioRecorder = try AVAudioRecorder(url: url, settings: settings)
-            audioRecorder?.delegate = self
-            audioRecorder?.isMeteringEnabled = true
-            
-            guard audioRecorder?.prepareToRecord() == true else {
+            let recorder = try AVAudioRecorder(url: url, settings: settings)
+            recorder.delegate = self
+            recorder.isMeteringEnabled = true
+
+            guard recorder.prepareToRecord() else {
                 throw RecordingError.setupFailed(NSError(domain: "RecordingService", code: -2, userInfo: [NSLocalizedDescriptionKey: "Failed to prepare recorder"]))
             }
-        } catch let error as RecordingError {
-            throw error
+
+            guard recorder.record() else {
+                throw RecordingError.recordingFailed(NSError(
+                    domain: "RecordingService", code: -1,
+                    userInfo: [NSLocalizedDescriptionKey: "Failed to start recording"]
+                ))
+            }
+            audioRecorder = recorder
         } catch {
+            try? FileManager.default.removeItem(at: url)
+            if let recordingError = error as? RecordingError { throw recordingError }
             throw RecordingError.setupFailed(error)
         }
-        
-        // Start recording
-        guard audioRecorder?.record() == true else {
-            let recorderError = audioRecorder?.url != nil ? "Recorder exists but won't start" : "Recorder is nil"
-            logger.error("record() failed: \(recorderError)")
-            throw RecordingError.recordingFailed(NSError(domain: "RecordingService", code: -1, userInfo: [NSLocalizedDescriptionKey: "Failed to start recording"]))
-        }
-        
-        startLevelMetering()
-        
-        logger.info("Recording started: \(url.path)")
     }
     
     /// Stops recording and returns the URL to the recorded audio file.
@@ -139,12 +154,23 @@ final class RecordingService: NSObject, ObservableObject {
     @discardableResult
     func stopRecording() -> URL? {
         stopLevelMetering()
-        
-        guard let recorder = audioRecorder else { return nil }
-        
-        recorder.stop()
-        audioRecorder = nil
         audioLevel = 0
+
+        if let builtInRecorder {
+            self.builtInRecorder = nil
+            do {
+                try builtInRecorder.stop()
+            } catch {
+                logger.error("Recording failed: \(error.localizedDescription)")
+                deleteRecording()
+                return nil
+            }
+        } else if let audioRecorder {
+            audioRecorder.stop()
+            self.audioRecorder = nil
+        } else {
+            return nil
+        }
         
         let url = recordingURL
         
@@ -186,13 +212,16 @@ final class RecordingService: NSObject, ObservableObject {
     }
     
     private func updateAudioLevel() {
-        guard let recorder = audioRecorder, recorder.isRecording else {
+        let averagePower: Float
+        if let builtInRecorder {
+            averagePower = builtInRecorder.averagePower
+        } else if let audioRecorder, audioRecorder.isRecording {
+            audioRecorder.updateMeters()
+            averagePower = audioRecorder.averagePower(forChannel: 0)
+        } else {
             audioLevel = 0
             return
         }
-        
-        recorder.updateMeters()
-        let averagePower = recorder.averagePower(forChannel: 0)
         
         if averagePower < AudioMetering.minDecibels {
             audioLevel = 0

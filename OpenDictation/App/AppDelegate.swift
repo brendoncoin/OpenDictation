@@ -403,8 +403,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 return .failed("Text delivery unavailable.")
             }
 
-            // Delete the 👂 marker first so the text lands where the marker was.
-            self.listeningMarkerService?.remove()
             let result = service.insertText(text)
             if let entryID = self.activeHistoryEntryID {
                 self.dictationHistoryService?.markDelivery(id: entryID, result: result)
@@ -413,6 +411,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         
         sm.onCancel = { [weak self] in
+            self?.listeningMarkerService?.remove()
+
             // Cancel any in-progress transcription
             self?.transcriptionTask?.cancel()
             self?.transcriptionTask = nil
@@ -457,7 +457,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         
         sm.onStopRecording = { [weak self, weak sm] in
             guard let self = self else { return }
-            
+            self.listeningMarkerService?.remove()
+
             // Stop recording and get audio URL
             guard let audioURL = self.recordingService?.stopRecording() else {
                 self.logger.warning("No recording available")

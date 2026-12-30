@@ -11,11 +11,11 @@ protocol ListeningMarkerSystem {
     /// Returns the `utf16Count` UTF-16 units just before the caret in `element`, or nil if unreadable.
     func textBeforeCaret(utf16Count: Int, in element: AnyObject) -> String?
 
-    /// Types `text` at the cursor as a keystroke (does not touch the clipboard).
-    func type(_ text: String) -> Bool
+    /// Inserts text into the focused element without using the clipboard.
+    func type(_ text: String, in element: AnyObject) -> Bool
 
-    /// Presses Backspace once.
-    func pressBackspace() -> Bool
+    /// Presses Backspace once in the app that owns the focused element.
+    func pressBackspace(in element: AnyObject) -> Bool
 }
 
 /// Shows 👂 at the cursor while dictation listens, so the user sees that recording is on
@@ -60,7 +60,7 @@ final class ListeningMarkerService {
             logger.debug("No focused element, skipping marker.")
             return
         }
-        guard system.type(Self.marker) else {
+        guard system.type(Self.marker, in: element) else {
             logger.error("Failed to type marker.")
             return
         }
@@ -90,8 +90,7 @@ final class ListeningMarkerService {
             return false
         }
 
-        let deleted = system.pressBackspace()
-        return deleted
+        return system.pressBackspace(in: current)
     }
 }
 
@@ -158,9 +157,21 @@ struct AXListeningMarkerSystem: ListeningMarkerSystem {
         return slice
     }
 
-    func type(_ text: String) -> Bool {
-        // Private state so held modifiers (Fn, hotkey modifiers) are not merged into the event.
-        guard let source = CGEventSource(stateID: .privateState),
+    func type(_ text: String, in element: AnyObject) -> Bool {
+        guard CFGetTypeID(element as CFTypeRef) == AXUIElementGetTypeID() else { return false }
+        let target = element as! AXUIElement
+
+        // Prefer editing through Accessibility so a held Fn key cannot affect insertion.
+        if AXUIElementSetAttributeValue(target, kAXSelectedTextAttribute as CFString, text as CFString) == .success {
+            return true
+        }
+
+        // Some editors expose a caret but don't support setting AXSelectedText.
+        var selection: CFTypeRef?
+        var pid: pid_t = 0
+        guard AXUIElementCopyAttributeValue(target, kAXSelectedTextRangeAttribute as CFString, &selection) == .success,
+              AXUIElementGetPid(target, &pid) == .success,
+              let source = CGEventSource(stateID: .privateState),
               let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else {
             return false
@@ -170,14 +181,18 @@ struct AXListeningMarkerSystem: ListeningMarkerSystem {
         up.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
         down.flags = []
         up.flags = []
-        down.post(tap: .cghidEventTap)
-        up.post(tap: .cghidEventTap)
+        down.postToPid(pid)
+        up.postToPid(pid)
         return true
     }
 
-    func pressBackspace() -> Bool {
+    func pressBackspace(in element: AnyObject) -> Bool {
+        guard CFGetTypeID(element as CFTypeRef) == AXUIElementGetTypeID() else { return false }
+        let target = element as! AXUIElement
         let keyCode = CGKeyCode(kVK_Delete)
-        guard let source = CGEventSource(stateID: .privateState),
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(target, &pid) == .success,
+              let source = CGEventSource(stateID: .privateState),
               let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else {
             return false
@@ -185,8 +200,8 @@ struct AXListeningMarkerSystem: ListeningMarkerSystem {
         // Clear flags: Fn+Backspace would be a forward delete.
         down.flags = []
         up.flags = []
-        down.post(tap: .cghidEventTap)
-        up.post(tap: .cghidEventTap)
+        down.postToPid(pid)
+        up.postToPid(pid)
         return true
     }
 }

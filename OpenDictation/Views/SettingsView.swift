@@ -25,6 +25,8 @@ struct SettingsView: View {
     /// Push-to-talk: hold the Fn (Globe) key to record, release to insert
     @AppStorage(FnKeyMonitor.pushToTalkDefaultsKey) private var fnPushToTalk: Bool = false
     @AppStorage(ListeningMarkerService.enabledDefaultsKey) private var showListeningMarker: Bool = true
+    @AppStorage(RecordingService.useBuiltInMicrophoneDefaultsKey)
+    private var useBuiltInMicrophone = RecordingService.useBuiltInMicrophoneDefault
     
     /// Transcription mode (local/cloud)
     @AppStorage("transcriptionMode") private var transcriptionModeRaw: String = TranscriptionMode.local.rawValue
@@ -79,6 +81,13 @@ struct SettingsView: View {
                 LaunchAtLogin.Toggle("Launch at Login")
             }
             
+            Section("Microphone") {
+                Toggle("Use Built-in Mic with AirPods", isOn: $useBuiltInMicrophone)
+                Text("When Bluetooth AirPods are your active input or output, dictation uses the Mac’s built-in mic. Otherwise it follows macOS Sound settings.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+
             // MARK: Transcription Mode Section
             Section {
                 Picker("Mode", selection: Binding(

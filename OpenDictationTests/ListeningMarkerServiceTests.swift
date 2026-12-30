@@ -103,12 +103,12 @@ private final class FakeMarkerSystem: ListeningMarkerSystem {
         textBeforeCaret
     }
 
-    func type(_ text: String) -> Bool {
+    func type(_ text: String, in element: AnyObject) -> Bool {
         typed.append(text)
         return true
     }
 
-    func pressBackspace() -> Bool {
+    func pressBackspace(in element: AnyObject) -> Bool {
         backspaceCount += 1
         return true
     }
