@@ -1,10 +1,7 @@
 import Foundation
 import os.log
 
-/// Local transcription provider using whisper.cpp.
-/// Performs offline transcription using the selected Whisper model.
-/// Uses actor isolation to meet whisper.cpp constraint: don't access from more than one thread at a time.
-/// Adapted from VoiceInk/Services/LocalTranscriptionService.swift
+/// Serializes access to the selected local speech engine and caches one model at a time.
 actor LocalTranscriptionProvider: TranscriptionProvider {
     
     // MARK: - Singleton
@@ -15,17 +12,18 @@ actor LocalTranscriptionProvider: TranscriptionProvider {
     
     private let logger = Logger.app(category: "LocalTranscriptionProvider")
     
-    /// The currently loaded whisper context
-    private var whisperContext: WhisperContext?
-    
-    /// The name of the currently loaded model
-    private var loadedModelName: String?
-    
+    private enum Engine {
+        case whisper(WhisperContext)
+        case tinyASR(TinyASRContext)
+    }
+
+    private var cached: (url: URL, engine: Engine)?
+
     private init() {}
     
     // MARK: - TranscriptionProvider
     
-    /// Transcribes the audio file at the given URL using the local Whisper model.
+    /// Transcribes the audio file at the given URL using the selected local model.
     func transcribe(audioURL: URL, context: ContextProfile) async throws -> String {
         // Get selected model from ModelManager, with fallback to any available model
         let modelManager = await ModelManager.shared
@@ -36,35 +34,11 @@ actor LocalTranscriptionProvider: TranscriptionProvider {
             throw WhisperError.modelNotFound
         }
         
-        // Load model if needed (different model or not loaded)
-        if loadedModelName != selectedModel.name || whisperContext == nil {
-            try await loadModel(selectedModel)
-        }
-        
-        guard let modelContext = whisperContext else {
-            logger.error("Whisper context not available after load")
-            throw WhisperError.modelLoadFailed
-        }
-        
-        // Configure transcription parameters from UserDefaults
-        // Use shared "language" key (same as cloud mode) for consistency
         let language = UserDefaults.standard.string(forKey: "language") ?? "auto"
-        // Local mode uses deterministic transcription (temperature = 0)
-        let temperature: Float = 0.0
-        // Use pre-captured context (passed from boundary)
-        let initialPrompt: String? = context.whisperPrompt
-        // No translation - user selects language directly
-        let translateToEnglish = false
-        
-        await modelContext.configure(
-            language: language,
-            temperature: temperature,
-            initialPrompt: initialPrompt,
-            translateToEnglish: translateToEnglish
-        )
-        
-        // Load audio samples from file
-        logger.info("Loading audio from \(audioURL.lastPathComponent)")
+        return try await transcribe(audioURL: audioURL, context: context, model: selectedModel, language: language)
+    }
+
+    func transcribe(audioURL: URL, context: ContextProfile, model: DownloadedModel, language: String) async throws -> String {
         let samples: [Float]
         do {
             samples = try loadAudioSamples(from: audioURL)
@@ -72,65 +46,39 @@ actor LocalTranscriptionProvider: TranscriptionProvider {
             logger.error("Failed to load audio: \(error.localizedDescription)")
             throw WhisperError.audioLoadFailed
         }
-        
-        guard !samples.isEmpty else {
-            logger.error("Audio file produced no samples")
-            throw WhisperError.audioLoadFailed
+        try Task.checkCancellation()
+        let rawText: String
+        switch try await engine(for: model) {
+        case .tinyASR(let recognizer):
+            rawText = try recognizer.transcribe(samples: samples, context: context)
+        case .whisper(let recognizer):
+            rawText = try await recognizer.transcribe(samples: samples, language: language, prompt: context.whisperPrompt)
         }
-        
-        logger.info("Loaded \(samples.count) audio samples, starting transcription")
-        
-        // Run transcription
-        let success = await modelContext.fullTranscribe(samples: samples)
-        
-        guard success else {
-            logger.error("Whisper transcription failed")
-            throw WhisperError.transcriptionFailed
-        }
-        
-        // Get result
-        let rawText = await modelContext.getTranscription()
-        
-        logger.info("Transcription complete: \(rawText.prefix(50))...")
-        
-        // Apply output filter to remove hallucinations and filler words
-        let filteredText = TranscriptionOutputFilter.filter(rawText)
-        
-        return filteredText
+        return TranscriptionOutputFilter.filter(rawText)
     }
-    
+
     // MARK: - Model Management
-    
-    /// Loads a Whisper model from disk.
-    private func loadModel(_ model: DownloadedModel) async throws {
+
+    private func engine(for model: DownloadedModel) async throws -> Engine {
+        if let cached, cached.url == model.url { return cached.engine }
+        releaseContext()
         logger.info("Loading model: \(model.name)")
-        
-        // Release existing context
-        await releaseContext()
-        
-        // Create new context
-        do {
-            whisperContext = try await WhisperContext.createContext(path: model.url.path)
-            loadedModelName = model.name
-            logger.info("Model \(model.name) loaded successfully")
-        } catch {
-            logger.error("Failed to load model: \(error.localizedDescription)")
-            whisperContext = nil
-            loadedModelName = nil
-            throw error
+        let engine: Engine
+        if PredefinedModels.find(byName: model.name)?.engine == .tinyASR {
+            engine = .tinyASR(try TinyASRContext(modelURL: model.url))
+        } else {
+            engine = .whisper(try await WhisperContext.createContext(path: model.url.path))
         }
+        cached = (model.url, engine)
+        return engine
     }
-    
-    /// Releases the current whisper context to free memory.
-    func releaseContext() async {
-        if let context = whisperContext {
-            await context.releaseResources()
-        }
-        whisperContext = nil
-        loadedModelName = nil
-        logger.debug("Whisper context released")
+
+    /// Both engines free native resources on deinit. In-flight work keeps
+    /// its own reference until it finishes, even if the selection changes.
+    func releaseContext() {
+        cached = nil
     }
-    
+
     // MARK: - Model Resolution
     
     /// Resolves the model to use for transcription, with graceful fallback.

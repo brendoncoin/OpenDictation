@@ -1,14 +1,10 @@
 import Foundation
 
-/// Curated list of Whisper models.
-/// Models are downloaded from Hugging Face.
-/// Users don't see these directly - they select Quality + Language instead.
+/// Manual choices include TinyASR. Hardware recommendations remain Whisper-only.
 enum PredefinedModels {
-    
-    /// All available models (internal use)
-    static let all: [WhisperModel] = [
+    static let all: [LocalModel] = [
         // Fast tier - Multilingual (bundled - works for all languages)
-        WhisperModel(
+        LocalModel(
             id: UUID(),
             name: "ggml-tiny",
             displayName: "Tiny (Multilingual)",
@@ -20,7 +16,7 @@ enum PredefinedModels {
         ),
         
         // Fast tier - English only
-        WhisperModel(
+        LocalModel(
             id: UUID(),
             name: "ggml-tiny.en",
             displayName: "Tiny (English)",
@@ -31,7 +27,7 @@ enum PredefinedModels {
         ),
         
         // Balanced tier - English
-        WhisperModel(
+        LocalModel(
             id: UUID(),
             name: "ggml-base.en",
             displayName: "Balanced",
@@ -42,7 +38,7 @@ enum PredefinedModels {
         ),
         
         // Balanced tier - Multilingual
-        WhisperModel(
+        LocalModel(
             id: UUID(),
             name: "ggml-base",
             displayName: "Balanced",
@@ -53,7 +49,7 @@ enum PredefinedModels {
         ),
         
         // Best Quality tier - Multilingual only
-        WhisperModel(
+        LocalModel(
             id: UUID(),
             name: "ggml-large-v3-turbo-q5_0",
             displayName: "Best Quality",
@@ -61,19 +57,20 @@ enum PredefinedModels {
             downloadURL: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
             isMultilingual: true,
             description: "Best accuracy. Great for important documents."
-        )
+        ),
+        TinyASRModel.english
     ]
     
     /// The default bundled model
-    static var bundled: WhisperModel {
+    static var bundled: LocalModel {
         guard let model = all.first(where: { $0.isBundled }) else {
-            fatalError("PredefinedModels: No model marked as bundled. Ensure at least one WhisperModel has isBundled: true.")
+            fatalError("PredefinedModels: No model marked as bundled. Ensure at least one LocalModel has isBundled: true.")
         }
         return model
     }
     
     /// Find a model by name
-    static func find(byName name: String) -> WhisperModel? {
+    static func find(byName name: String) -> LocalModel? {
         all.first { $0.name == name }
     }
     
@@ -93,7 +90,7 @@ enum PredefinedModels {
     ///   - language: ISO 639-1 language code (e.g., "en", "es") or "auto"
     ///   - tier: Hardware capability tier (tiny/base/large)
     /// - Returns: The best model for this combination
-    static func recommendedModel(forLanguage language: String, tier: ModelTier) -> WhisperModel {
+    static func recommendedModel(forLanguage language: String, tier: ModelTier) -> LocalModel {
         let useEnglishOptimized = (language == "en")
         
         switch tier {

@@ -110,21 +110,28 @@ struct SettingsView: View {
             
             // MARK: Language Section (Universal - used by both modes)
             Section {
-                Picker("Language", selection: $language) {
-                    ForEach(Array(WhisperLanguages.all.sorted(by: { $0.value < $1.value })), id: \.key) { code, name in
-                        Text(name).tag(code)
+                if transcriptionMode == .local && modelManager.currentModel?.engine == .tinyASR {
+                    LabeledContent("Language", value: "English")
+                    Text("TinyASR always transcribes in English.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                } else {
+                    Picker("Language", selection: $language) {
+                        ForEach(Array(WhisperLanguages.all.sorted(by: { $0.value < $1.value })), id: \.key) { code, name in
+                            Text(name).tag(code)
+                        }
                     }
-                }
-                .onChange(of: language) { _, newLanguage in
-                    // Trigger smart model selection when language changes
-                    Task {
-                        await modelManager.handleLanguageChange(to: newLanguage)
+                    .onChange(of: language) { _, newLanguage in
+                        // Trigger smart model selection when language changes
+                        Task {
+                            await modelManager.handleLanguageChange(to: newLanguage)
+                        }
                     }
+
+                    Text("Language to recognize")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                 }
-                
-                Text("Language to recognize")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
             }
             
             // MARK: Local Settings Section (Advanced)
@@ -272,11 +279,12 @@ struct AdvancedModelSettingsView: View {
     
     /// Alert for download confirmation
     @State private var showDownloadAlert = false
-    @State private var modelToDownload: WhisperModel?
+    @State private var modelToDownload: LocalModel?
+    @State private var downloadFailed = false
     
     /// Whether current model supports selected language
     private var isModelCompatible: Bool {
-        modelManager.currentModelSupportsLanguage(language)
+        modelManager.currentModel?.engine == .tinyASR || modelManager.currentModelSupportsLanguage(language)
     }
     
     /// Display name for current language
@@ -304,7 +312,7 @@ struct AdvancedModelSettingsView: View {
                 Text("Current")
                     .foregroundColor(.secondary)
                 Spacer()
-                Text(modelManager.selectedModelName)
+                Text(modelManager.currentModel?.pickerName ?? modelManager.selectedModelName)
                     .font(.system(.body, design: .monospaced))
                     .fontWeight(.medium)
             }
@@ -334,7 +342,7 @@ struct AdvancedModelSettingsView: View {
             )) {
                 ForEach(PredefinedModels.all, id: \.name) { model in
                     HStack {
-                        Text(model.name)
+                        Text(model.pickerName)
                             .font(.system(.body, design: .monospaced))
                         Text("(\(model.size))")
                             .foregroundColor(.secondary)
@@ -348,6 +356,7 @@ struct AdvancedModelSettingsView: View {
                 }
             }
             .pickerStyle(.menu)
+            .disabled(currentDownloadProgress != nil)
             
             // Download progress or status
             if let progress = currentDownloadProgress {
@@ -368,6 +377,7 @@ struct AdvancedModelSettingsView: View {
                     }
                 }
                 .buttonStyle(.link)
+                .disabled(currentDownloadProgress != nil)
             }
         }
         .alert("Download Model", isPresented: $showDownloadAlert) {
@@ -376,10 +386,12 @@ struct AdvancedModelSettingsView: View {
                     Task {
                         await modelManager.downloadModel(model)
                         // After download, select it
-                        if modelManager.isModelDownloaded(model.name) {
-                            modelManager.selectedModelName = model.name
-                            modelManager.isManualModelOverride = true
+                        if modelManager.isDownloaded(model) {
+                            selectModel(model.name)
+                        } else {
+                            downloadFailed = true
                         }
+                        modelToDownload = nil
                     }
                 }
             }
@@ -388,14 +400,20 @@ struct AdvancedModelSettingsView: View {
             }
         } message: {
             if let model = modelToDownload {
-                Text("Download \(model.displayName)? This requires \(model.size) of storage.")
+                Text("Download \(model.displayName) (\(model.size))? \(model.description)")
             }
         }
+        .alert("Couldn’t install model", isPresented: $downloadFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Check your connection and available storage, then try again. Your previous model is still selected.")
+        }
     }
-    
-    /// Current download progress for selected model, if any
+
+    /// The old selection stays active until installation succeeds.
     private var currentDownloadProgress: Double? {
-        modelManager.downloadProgress[modelManager.selectedModelName]
+        guard let modelToDownload else { return nil }
+        return modelManager.downloadProgress[modelToDownload.name]
     }
     
     /// Handles model selection, prompting for download if needed

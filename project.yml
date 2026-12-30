@@ -26,6 +26,7 @@ settings:
     ENABLE_HARDENED_RUNTIME: NO
     SWIFT_VERSION: "6.0"
     SDKROOT: macosx
+    SWIFT_INCLUDE_PATHS: "$(inherited) $(PROJECT_DIR)/deps/tinyasr/include"
     ARCHS: arm64
 
 packages:
@@ -60,6 +61,9 @@ targets:
         optional: true
       - path: OpenDictation/Utilities
         optional: true
+      - path: deps/tinyasr/TinyASR
+        buildPhase: resources
+        type: folder
       - path: OpenDictation/Resources/Sounds
         buildPhase: resources
         type: folder
@@ -84,6 +88,7 @@ targets:
           - "$(PROJECT_DIR)/Frameworks"
         LIBRARY_SEARCH_PATHS:
           - "$(inherited)"
+          - "$(PROJECT_DIR)/deps/tinyasr/target/release"
         SWIFT_ACTIVE_COMPILATION_CONDITIONS:
           - "$(inherited)"
           - "XCODE_BUILD"

@@ -3,7 +3,7 @@ import os.log
 import Combine
 import Network
 
-/// Manages Whisper model downloads, storage, and lifecycle.
+/// Manages local model downloads, storage, and lifecycle.
 /// Handles bundled model copy on first launch, model downloads from Hugging Face,
 /// and model deletion.
 /// Adapted from VoiceInk/Whisper/WhisperState+LocalModelManager.swift
@@ -84,29 +84,10 @@ final class ModelManager: ObservableObject {
     /// If not, falls back to the bundled model to ensure dictation always works.
     /// Apple philosophy: default state should always be functional.
     internal func validateSelectedModelExists() {
-        let selectedPath = modelsDirectory.appendingPathComponent("\(selectedModelName).bin").path
-        
-        // If selected model exists, we're good
-        if FileManager.default.fileExists(atPath: selectedPath) {
-            return
-        }
-        
-        // Check if ANY models exist in the directory
-        let hasAnyModels = (try? FileManager.default.contentsOfDirectory(atPath: modelsDirectory.path))?
-            .contains { $0.hasSuffix(".bin") } ?? false
-        
-        // If no models exist, this is expected first-launch state
-        // The bundled model will be copied shortly by setupBundledModelIfNeeded()
-        guard hasAnyModels else {
-            logger.debug("No models yet - expected on first launch")
-            return
-        }
-        
-        // Models exist but selected one is missing - fall back to bundled
+        guard !isModelDownloaded(selectedModelName), !downloadedModels.isEmpty else { return }
+
         let bundledName = PredefinedModels.bundled.name
-        let bundledPath = modelsDirectory.appendingPathComponent("\(bundledName).bin").path
-        
-        if FileManager.default.fileExists(atPath: bundledPath) {
+        if isModelDownloaded(bundledName) {
             logger.info("Selected model '\(self.selectedModelName)' not found, falling back to '\(bundledName)'")
             selectedModelName = bundledName
             // Clear manual override since the model they selected is gone
@@ -116,10 +97,6 @@ final class ModelManager: ObservableObject {
             logger.info("Falling back to available model: \(firstModel.name)")
             selectedModelName = firstModel.name
             isManualModelOverride = false
-        } else {
-            // This shouldn't happen - hasAnyModels was true but downloadedModels is empty
-            // Could be non-.bin files in directory. Log for debugging.
-            logger.warning("Models directory has files but no valid .bin models found")
         }
     }
     
@@ -187,8 +164,10 @@ final class ModelManager: ObservableObject {
             )
             
             downloadedModels = fileURLs.compactMap { url in
-                guard url.pathExtension == "bin" else { return nil }
                 let name = url.deletingPathExtension().lastPathComponent
+                // Unknown .bin files are custom Whisper models. Only accept known
+                // TinyASR files, and never load either format with the other engine.
+                guard url.lastPathComponent == filename(for: name) else { return nil }
                 return DownloadedModel(name: name, url: url)
             }
             
@@ -200,7 +179,7 @@ final class ModelManager: ObservableObject {
     }
     
     /// Checks if a model is downloaded.
-    func isDownloaded(_ model: WhisperModel) -> Bool {
+    func isDownloaded(_ model: LocalModel) -> Bool {
         downloadedModels.contains { $0.name == model.name }
     }
     
@@ -261,7 +240,7 @@ final class ModelManager: ObservableObject {
     
     /// Downloads a model from Hugging Face.
     /// Progress is reported via the `downloadProgress` published property.
-    func downloadModel(_ model: WhisperModel) async {
+    func downloadModel(_ model: LocalModel) async {
         guard let url = URL(string: model.downloadURL) else {
             logger.error("Invalid download URL for \(model.name)")
             return
@@ -290,11 +269,13 @@ final class ModelManager: ObservableObject {
         
         // Set up progress handler (throttled by ModelDownloader)
         downloader.progressHandler = { [weak self] progress in
-            Task { @MainActor in
-                self?.downloadProgress[model.name] = progress
-            }
+            self?.downloadProgress[model.name] = progress
         }
-        
+        defer {
+            activeDownloaders.removeValue(forKey: model.name)
+            downloadProgress.removeValue(forKey: model.name)
+        }
+
         // Start download and wait for completion
         let result = await withCheckedContinuation { continuation in
             downloader.completionHandler = { tempURL, error in
@@ -303,34 +284,27 @@ final class ModelManager: ObservableObject {
             downloader.start(url: url)
         }
         
-        // Clean up downloader
-        activeDownloaders.removeValue(forKey: model.name)
-        
-        // Handle result
-        if let error = result.1 {
-            logger.error("Failed to download \(model.name): \(error.localizedDescription)")
-            downloadProgress.removeValue(forKey: model.name)
-            return
-        }
-        
         guard let tempURL = result.0 else {
-            logger.error("Download completed but no file received for \(model.name)")
-            downloadProgress.removeValue(forKey: model.name)
+            self.logger.error("Download failed for \(model.name): \(result.1?.localizedDescription ?? "No file received")")
             return
         }
-        
-        // Move to final destination
+
         do {
-            try FileManager.default.moveItem(at: tempURL, to: destinationURL)
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+            if model.engine == .tinyASR {
+                try await Task.detached(priority: .userInitiated) {
+                    try TinyASRModel.install(archive: tempURL, destination: destinationURL)
+                }.value
+            } else {
+                try FileManager.default.moveItem(at: tempURL, to: destinationURL)
+            }
             logger.info("Downloaded \(model.name) to \(destinationURL.path)")
-            downloadProgress.removeValue(forKey: model.name)
             loadDownloadedModels()
         } catch {
-            logger.error("Failed to move downloaded file: \(error.localizedDescription)")
-            downloadProgress.removeValue(forKey: model.name)
+            logger.error("Failed to install \(model.name): \(error.localizedDescription)")
         }
     }
-    
+
     // MARK: - Auto Model Selection
     
     /// Returns the system-recommended model name based on hardware and current language.
@@ -346,7 +320,7 @@ final class ModelManager: ObservableObject {
     }
     
     /// Returns the currently selected model definition, if found.
-    var currentModel: WhisperModel? {
+    var currentModel: LocalModel? {
         PredefinedModels.find(byName: selectedModelName)
     }
     
@@ -358,13 +332,15 @@ final class ModelManager: ObservableObject {
         return model.supportsLanguage(languageCode)
     }
     
-    /// Checks if a specific model is downloaded by name.
-    /// Reference: https://github.com/argmaxinc/WhisperKit/blob/main/Examples/WhisperAX/WhisperAX/Views/ContentView.swift#L984
-    func isModelDownloaded(_ modelName: String) -> Bool {
-        let modelPath = modelsDirectory.appendingPathComponent("\(modelName).bin").path
-        return FileManager.default.fileExists(atPath: modelPath)
+    private func filename(for name: String) -> String {
+        PredefinedModels.find(byName: name)?.filename ?? "\(name).bin"
     }
-    
+
+    func isModelDownloaded(_ modelName: String) -> Bool {
+        let url = modelsDirectory.appendingPathComponent(filename(for: modelName))
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+
     /// Checks if an upgrade is needed and starts silent download if on Wi-Fi.
     /// Called from AppDelegate on launch.
     ///
@@ -382,7 +358,7 @@ final class ModelManager: ObservableObject {
         
         // Get cached system capabilities
         let capabilities = SystemCapabilities.current
-        let recommended = capabilities.recommendedModelName
+        let recommended = recommendedModelName
         
         logger.debug("[AutoSelect] System: RAM=\(capabilities.ramGB)GB, Chip=\(capabilities.chipGeneration.rawValue)")
         logger.debug("[AutoSelect] Current=\(self.selectedModelName), Recommended=\(recommended)")
@@ -422,7 +398,7 @@ final class ModelManager: ObservableObject {
     
     /// Downloads a model silently (no UI alerts) for auto-upgrade.
     /// On completion, automatically switches to the new model.
-    private func downloadModelSilently(_ model: WhisperModel) async {
+    private func downloadModelSilently(_ model: LocalModel) async {
         // Use existing download infrastructure but don't show alerts
         await downloadModel(model)
         
@@ -452,6 +428,9 @@ final class ModelManager: ObservableObject {
     /// Clears manual override and triggers upgrade check.
     func resetToAutomatic() async {
         isManualModelOverride = false
+        if currentModel?.engine == .tinyASR, isDownloaded(PredefinedModels.bundled) {
+            selectedModelName = PredefinedModels.bundled.name
+        }
         await checkAndUpgradeIfNeeded()
     }
     
@@ -649,6 +628,14 @@ final class ModelDownloader: NSObject, URLSessionDownloadDelegate {
         didFinishDownloadingTo location: URL
     ) {
         
+        guard let response = downloadTask.response as? HTTPURLResponse,
+              (200..<300).contains(response.statusCode) else {
+            MainActor.assumeIsolated {
+                self.complete(nil, URLError(.badServerResponse))
+            }
+            return
+        }
+
         // Move to a safe location before the delegate method returns
         // (Apple deletes the temp file after this method returns)
         let safeURL = FileManager.default.temporaryDirectory
@@ -656,33 +643,28 @@ final class ModelDownloader: NSObject, URLSessionDownloadDelegate {
         
         do {
             try FileManager.default.moveItem(at: location, to: safeURL)
-            MainActor.assumeIsolated {
-                self.completionHandler?(safeURL, nil)
-                self.downloadSession?.finishTasksAndInvalidate()
-                self.downloadSession = nil
-            }
+            MainActor.assumeIsolated { self.complete(safeURL, nil) }
         } catch {
-            MainActor.assumeIsolated {
-                self.completionHandler?(nil, error)
-                self.downloadSession?.finishTasksAndInvalidate()
-                self.downloadSession = nil
-            }
+            MainActor.assumeIsolated { self.complete(nil, error) }
         }
     }
-    
+
     nonisolated func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
         didCompleteWithError error: Error?
     ) {
-        
-        MainActor.assumeIsolated {
-            if let error = error {
-                self.completionHandler?(nil, error)
-            }
-            
-            self.downloadSession?.finishTasksAndInvalidate()
-            self.downloadSession = nil
+        if let error {
+            MainActor.assumeIsolated { self.complete(nil, error) }
         }
+    }
+
+    private func complete(_ url: URL?, _ error: Error?) {
+        // didFinishDownloadingTo and didCompleteWithError share one continuation.
+        let completion = completionHandler
+        completionHandler = nil
+        downloadSession?.finishTasksAndInvalidate()
+        downloadSession = nil
+        completion?(url, error)
     }
 }

@@ -46,6 +46,9 @@ jobs:
       - name: Download models
         run: make models
       
+      - name: Build TinyASR
+        run: make tinyasr
+
       - name: Generate Xcode project
         run: xcodegen generate
       

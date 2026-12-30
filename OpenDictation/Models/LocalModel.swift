@@ -1,8 +1,8 @@
 import Foundation
 
-/// Represents a downloadable Whisper model for local transcription.
+/// Represents a downloadable speech model for local transcription.
 /// Adapted from VoiceInk/Models/TranscriptionModel.swift
-struct WhisperModel: Identifiable, Equatable, Codable {
+struct LocalModel: Identifiable, Equatable, Codable {
     
     /// Unique identifier
     let id: UUID
@@ -28,16 +28,23 @@ struct WhisperModel: Identifiable, Equatable, Codable {
     /// Whether this model came from the app bundle (vs downloaded)
     var isBundled: Bool = false
     
+    enum Engine: String, Codable {
+        case whisper
+        case tinyASR
+    }
+
+    var engine: Engine = .whisper
+    var pickerName: String { engine == .tinyASR ? displayName : name }
+
     // MARK: - Computed Properties
     
     /// The filename for this model (e.g., "ggml-tiny.en.bin")
     var filename: String {
-        "\(name).bin"
+        engine == .tinyASR ? "\(name).tzf" : "\(name).bin"
     }
     
     /// Languages this model supports.
-    /// Multilingual models support all Whisper languages.
-    /// English-only models (.en suffix) only support English.
+    /// English-only models include Whisper .en and the TinyASR English option.
     var supportedLanguages: [String: String] {
         isMultilingual ? WhisperLanguages.all : WhisperLanguages.englishOnly
     }
@@ -46,24 +53,21 @@ struct WhisperModel: Identifiable, Equatable, Codable {
     /// - Parameter languageCode: ISO 639-1 code (e.g., "en", "es") or "auto"
     /// - Returns: true if model can transcribe this language well
     func supportsLanguage(_ languageCode: String) -> Bool {
-        // "auto" is supported by all models (they'll detect the language)
-        // But for English-only models, auto will still only work for English
-        if languageCode == "auto" {
-            return true  // Let user try auto on any model
-        }
+        // Auto on an English-only model still uses English.
+        if languageCode.isEmpty || languageCode == "auto" { return true }
         return supportedLanguages.keys.contains(languageCode)
     }
     
     // MARK: - Equatable
     
-    static func == (lhs: WhisperModel, rhs: WhisperModel) -> Bool {
+    static func == (lhs: LocalModel, rhs: LocalModel) -> Bool {
         lhs.name == rhs.name
     }
     
     // MARK: - Codable
     
     enum CodingKeys: String, CodingKey {
-        case id, name, displayName, size, downloadURL, isMultilingual, description, isBundled
+        case id, name, displayName, size, downloadURL, isMultilingual, description, isBundled, engine
     }
 }
 

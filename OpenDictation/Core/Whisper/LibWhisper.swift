@@ -1,3 +1,4 @@
+import AVFAudio
 import Foundation
 import os.log
 #if canImport(whisper)
@@ -78,6 +79,13 @@ actor WhisperContext {
     
     // MARK: - Transcription
     
+    /// Configure, decode and copy the result in a single actor turn.
+    func transcribe(samples: [Float], language: String, prompt: String?) throws -> String {
+        configure(language: language, initialPrompt: prompt)
+        guard fullTranscribe(samples: samples) else { throw WhisperError.transcriptionFailed }
+        return getTranscription()
+    }
+
     /// Performs full transcription on the provided audio samples.
     /// - Parameter samples: Float32 audio samples (16kHz, mono)
     /// - Returns: true if transcription succeeded, false otherwise
@@ -223,29 +231,19 @@ private func cpuCount() -> Int {
 
 // MARK: - Audio Loading
 
-/// Loads audio samples from a WAV file.
-/// Assumes 16kHz, 16-bit PCM mono format (as output by RecordingService).
-/// Adapted from VoiceInk/Services/LocalTranscriptionService.swift
+/// Both recorders produce 16 kHz mono WAV. Core Audio may write extra chunks
+/// before the PCM payload, so decode the container instead of assuming 44 bytes.
 func loadAudioSamples(from url: URL) throws -> [Float] {
-    let data = try Data(contentsOf: url)
-    
-    // Minimum size: 44-byte header + at least some audio data
-    guard data.count > 44 else {
+    let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
+    let format = file.processingFormat
+    guard format.sampleRate == 16_000, format.channelCount == 1,
+          let capacity = AVAudioFrameCount(exactly: file.length), capacity > 0,
+          let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else {
         throw WhisperError.audioLoadFailed
     }
-    
-    // Skip 44-byte WAV header, read 16-bit PCM samples
-    // RecordingService outputs 16kHz mono 16-bit PCM - exactly what whisper.cpp expects
-    let floats = stride(from: 44, to: data.count, by: 2).map { offset -> Float in
-        data[offset..<offset + 2].withUnsafeBytes {
-            let short = Int16(littleEndian: $0.load(as: Int16.self))
-            return max(-1.0, min(Float(short) / 32767.0, 1.0))
-        }
-    }
-    
-    guard !floats.isEmpty else {
+    try file.read(into: buffer)
+    guard buffer.frameLength > 0, let channel = buffer.floatChannelData?[0] else {
         throw WhisperError.audioLoadFailed
     }
-    
-    return floats
+    return Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
 }

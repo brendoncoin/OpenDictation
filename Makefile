@@ -1,5 +1,5 @@
 # OpenDictation Makefile
-# Builds whisper.cpp XCFramework and downloads required models
+# Builds the local speech engines and prepares their resources
 
 # Directories
 DEPS_DIR := deps
@@ -11,7 +11,7 @@ MODELS_DIR := OpenDictation/Resources/Models
 TINY_URL := https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin
 SILERO_VAD_URL := https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin
 
-.PHONY: all clean whisper models setup build check help dev reset release dmg run-release run lint lint-fix lsp test
+.PHONY: all clean whisper tinyasr models setup build check help dev reset release dmg run-release run lint lint-fix lsp test
 
 # Default target
 all: check setup build
@@ -43,6 +43,10 @@ whisper:
 		echo "whisper.xcframework already exists, skipping build"; \
 	fi
 
+# Native TinyASR library and Silero VAD
+tinyasr:
+	@sh Scripts/build-tinyasr.sh
+
 # Download bundled models
 models:
 	@echo "Downloading models..."
@@ -63,7 +67,8 @@ models:
 	fi
 
 # Full setup: build framework and download models
-setup: whisper models
+setup: whisper models tinyasr
+	@xcodegen generate
 	@echo ""
 	@echo "Setup complete!"
 	@echo "Framework: $(FRAMEWORK_PATH)"
@@ -201,7 +206,8 @@ help:
 	@echo "  check       Check if required CLI tools are installed"
 	@echo "  whisper     Clone and build whisper.cpp XCFramework"
 	@echo "  models      Download bundled Whisper models"
-	@echo "  setup       Build framework + download models (run this first)"
+	@echo "  tinyasr     Build TinyASR and prepare its speech detector"
+	@echo "  setup       Build engines, prepare models and generate the Xcode project"
 	@echo "  build       Build the app (debug)"
 	@echo "  run         Run the debug build"
 	@echo "  dev         Setup + build + run (for development)"
@@ -218,7 +224,7 @@ help:
 	@echo "  help        Show this help message"
 	@echo ""
 	@echo "Quick start (development):"
-	@echo "  make setup    # First time: build framework + download models"
+	@echo "  make setup    # First time: build dependencies and generate the project"
 	@echo "  make build    # Build the app (debug)"
 	@echo "  make run      # Run the app"
 	@echo ""

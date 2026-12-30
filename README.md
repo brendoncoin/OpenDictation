@@ -19,7 +19,7 @@ Native macOS dictation is unreliable—it frequently times out, fails to start, 
 
 Open Dictation is a **headless utility** designed to fix this.
 
-- **Zero Subscriptions:** Run Whisper models locally on your Neural Engine or use your own API keys for cloud processing.
+- **Zero Subscriptions:** Run Whisper or TinyASR locally, or use your own API keys for cloud processing.
 - **Notch Integration:** Visual feedback lives in the "Dynamic Island" area. No floating windows blocking your code.
 - **Developer Ready:** Doesn't time out while you're thinking. Handles camelCase, file paths, and technical terms natively.
 - **No Bloat:** 100% focused on getting text to your cursor. No sidebars, no proprietary "clouds," no nonsense.
@@ -59,7 +59,7 @@ Open Dictation is a **headless utility** designed to fix this.
 
 | Feature | Description |
 | --- | --- |
-| **Local Mode** | Uses Whisper models on-device. No data leaves your Mac. |
+| **Local Mode** | Whisper and TinyASR transcribe audio on your Mac. |
 | **Cloud Mode** | Connect to OpenAI, Groq, or any OpenAI-compatible API. |
 | **BYOK** | "Bring Your Own Key"—pay the raw API cost ($0.003) instead of a platform markup. |
 | **Auto-Paste** | Directly inserts text into the active field (IDE, Slack, Browser). |
@@ -68,11 +68,24 @@ Open Dictation is a **headless utility** designed to fix this.
 
 ## Model Support
 
-The app automatically manages Whisper models stored in:
-`~/Library/Application Support/com.opendictation/Models/`
+### TinyASR (English)
+
+In this fork, open **Settings → On This Mac → Advanced → Model** and choose **TinyASR (English)**. Confirm the 33 MB download once. Dictation then works offline. The keyboard shortcut and hold-Fn mode both use the selected model.
+
+TinyASR always uses English. It has no regional English selector. Switching back to Whisper or Online restores the language you chose for those modes. **Reset to Automatic** returns to the recommended Whisper model.
+
+The app stores models in `~/Library/Application Support/com.opendictation/Models/`. It checks the [TinyASR download](https://huggingface.co/TelegramMessenger/TinyASR) against its published SHA-256 before installing it.
+
+### Building this fork
+
+With Xcode, XcodeGen and stable [Rust](https://rustup.rs/) installed on Apple Silicon, run `make setup` and then `make release`. Setup builds the pinned [TinyASR library](https://github.com/dkaraush/tinyasr) with Cargo, prepares its speech detector and generates the Xcode project. The English model downloads from Settings.
+
+`make test` runs the unit tests. To include the optional download and speech test, set `TEST_RUNNER_TINYASR_TEST_AUDIO` to the absolute path of a 16 kHz mono WAV containing “blue umbrella”.
 
 ---
 
 ## License
 
 [MIT](LICENSE)
+
+TinyASR and its model are distributed under [Apache 2.0](https://github.com/dkaraush/tinyasr/blob/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/LICENSE). The app includes this license and the [Silero VAD license](Scripts/Silero-LICENSE.txt).
