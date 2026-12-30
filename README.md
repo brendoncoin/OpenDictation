@@ -41,7 +41,9 @@ Open Dictation is a **headless utility** designed to fix this.
    xattr -rd com.apple.quarantine /Applications/OpenDictation.app
    ```
 
-4. Launch and grant **Accessibility** and **Microphone** permissions.
+4. Open the installed copy. Review its shortcut and text insertion permissions in **System Settings → Privacy & Security**. On macOS 27.3 or later, look under [System & App Protection Override](https://support.apple.com/en-us/149699). On earlier versions, look under **Accessibility**. Allow **Microphone** when you first record.
+
+If you use **Launch at Login**, check that the login item points to the copy you installed. A different build can share the same preferences but need separate approval. This fork never resets access on startup.
 
 ---
 

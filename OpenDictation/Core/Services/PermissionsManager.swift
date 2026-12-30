@@ -1,29 +1,10 @@
 import AppKit
 import AVFoundation
 import Combine
-import os.log
 
-/// Manages system permissions required by Open Dictation.
-///
-/// Handles checking and requesting Accessibility and Microphone permissions.
-/// Uses DistributedNotificationCenter to detect permission changes in System Settings.
-///
-/// Key design principles (following Loop, iTerm2, VoiceInk, CodeLooper patterns):
-/// - Check permissions silently (no prompt) on launch
-/// - Prompt only once per app version for accessibility
-/// - Defer microphone prompt until user actually tries to record
-/// - Listen for permission changes via notification instead of polling
-/// - Show alert with choice for denied permissions (don't auto-open Settings)
-/// - Reset stale TCC entries before requesting (Loop pattern for ad-hoc signed apps)
+/// Checks Accessibility at launch and requests Microphone access when recording.
 @MainActor
 final class PermissionsManager: ObservableObject {
-    
-    // MARK: - Constants
-    
-    private enum Keys {
-        static let accessibilityPromptedVersion = "PermissionsManager_AccessibilityPromptedVersion"
-    }
-    
     // MARK: - Published Properties
     
     @Published private(set) var isAccessibilityGranted: Bool = false
@@ -34,7 +15,6 @@ final class PermissionsManager: ObservableObject {
     
     // MARK: - Private Properties
     
-    private let logger = Logger.app(category: "PermissionsManager")
     private var accessibilityObserver: Task<Void, Never>?
     private var pollingTask: Task<Void, Never>?
     
@@ -84,53 +64,20 @@ final class PermissionsManager: ObservableObject {
     
     // MARK: - Launch-Time Permission Check
     
-    /// Checks accessibility permission on app launch with custom UI.
-    ///
-    /// This method follows the pattern from Touch Bar Simulator by Sindre Sorhus:
-    /// - Returns immediately if permission already granted
-    /// - Resets stale TCC entries (Loop pattern for ad-hoc signed apps)
-    /// - Opens System Settings to Accessibility pane
-    /// - Shows custom alert explaining what's needed
-    /// - Offers "Continue" or "Quit" buttons
-    /// - Relaunches app after user grants permission
-    ///
-    /// This prevents the escape key bug by ensuring accessibility is granted
-    /// before any event taps are created.
+    /// Request access without revoking an existing grant. A failed trust check
+    /// can mean a different build of the same bundle ID is already authorized.
     func checkAccessibilityOnLaunch() {
-        // Use the raw string value to avoid Swift 6 concurrency issues with the global constant
-        // kAXTrustedCheckOptionPrompt's value is "AXTrustedCheckOptionPrompt"
-        let checkOptions = ["AXTrustedCheckOptionPrompt": false] as CFDictionary
-        if AXIsProcessTrustedWithOptions(checkOptions) {
-            // Already granted - update status and continue
-            isAccessibilityGranted = true
-            return
-        }
-        
-        // Reset any stale TCC entries before requesting permission.
-        // This is critical for ad-hoc signed apps (like Open Dictation distributed via GitHub).
-        // Pattern from Loop (github.com/MrKai77/Loop).
-        logger.info("Accessibility not granted - resetting TCC to clear any stale entries")
-        resetAccessibility()
-        
-        // Call with prompt:true to REGISTER the app with TCC.
-        // This is what actually makes the app appear in the Accessibility list.
-        // We let the system show its native prompt instead of showing our own custom dialog first,
-        // which prevents "triple popup" fatigue (System Prompt + Our Dialog + System Settings).
-        let promptOptions = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
-        _ = AXIsProcessTrustedWithOptions(promptOptions)
-        
-        // Also open System Settings to Accessibility pane for convenience
+        // The system prompts only if untrusted. Approval arrives asynchronously.
+        let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+        isAccessibilityGranted = AXIsProcessTrustedWithOptions(options)
+        guard !isAccessibilityGranted else { return }
+
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
         }
-        
-        // Force our app to front so symbols appear on top
-        NSApp.activate(ignoringOtherApps: true)
-        
-        // Start polling until permission is granted (Pattern from Rectangle)
         pollForAccessibilityPermission()
     }
-    
+
     /// Polls until accessibility permission is granted.
     private func pollForAccessibilityPermission() {
         pollingTask?.cancel()
@@ -150,59 +97,6 @@ final class PermissionsManager: ObservableObject {
                     return
                 }
             }
-        }
-    }
-    
-    // MARK: - Accessibility Permission
-    
-    /// Requests Accessibility permission if not already prompted this app version.
-    ///
-    /// Pattern from iTerm2: Only show the system prompt once per app version.
-    /// If already prompted this version, opens System Settings directly instead.
-    /// Also resets stale TCC entries (Loop pattern for ad-hoc signed apps).
-    ///
-    /// - Returns: `true` if permission is granted, `false` if denied or pending.
-    @discardableResult
-    func requestAccessibilityIfNeeded() -> Bool {
-        // Already granted - no action needed
-        if isAccessibilityGranted {
-            return true
-        }
-        
-        // Reset any stale TCC entries before requesting permission.
-        // Pattern from Loop - ensures the permission request will work even after app updates.
-        logger.info("Accessibility not granted - resetting TCC before request")
-        resetAccessibility()
-        
-        // Check if we've already prompted this version
-        let currentVersion = Bundle.main.infoDictionary?["CFBundleVersion"] as? String
-        let promptedVersion = UserDefaults.standard.string(forKey: Keys.accessibilityPromptedVersion)
-        
-        if currentVersion == promptedVersion {
-            // Already prompted this version - open System Settings directly (no spam)
-            openAccessibilitySettings()
-            return false
-        }
-        
-        // First prompt for this version - show system dialog
-        if let currentVersion = currentVersion {
-            UserDefaults.standard.set(currentVersion, forKey: Keys.accessibilityPromptedVersion)
-        }
-        
-        // Use the raw string value to avoid Swift 6 concurrency issues with the global constant
-        // kAXTrustedCheckOptionPrompt's value is "AXTrustedCheckOptionPrompt"
-        let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
-        let result = AXIsProcessTrustedWithOptions(options)
-        
-        // Update status after prompt
-        isAccessibilityGranted = result
-        return result
-    }
-    
-    /// Opens System Settings > Privacy & Security > Accessibility directly.
-    func openAccessibilitySettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-            NSWorkspace.shared.open(url)
         }
     }
     
@@ -261,46 +155,6 @@ final class PermissionsManager: ObservableObject {
             if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
                 NSWorkspace.shared.open(url)
             }
-        }
-    }
-    
-    /// Resets accessibility permissions for this app's bundle ID.
-    ///
-    /// This is critical for ad-hoc signed apps (like Open Dictation distributed via GitHub).
-    /// When the app is updated, the code signature changes, but macOS TCC database may still
-    /// have the old entry. This creates a "stale" permission where:
-    /// - System Settings shows the app as having permission (based on bundle ID)
-    /// - But `AXIsProcessTrusted()` returns false (code signature doesn't match)
-    ///
-    /// Running `tccutil reset Accessibility <bundle-id>` clears all entries for this bundle ID,
-    /// allowing the user to grant fresh permission that matches the current code signature.
-    ///
-    /// Pattern from Loop (github.com/MrKai77/Loop) - the leading open-source window manager.
-    private nonisolated func resetAccessibility() {
-        guard let bundleID = Bundle.main.bundleIdentifier else { return }
-        
-        let tccutilPath = "/usr/bin/tccutil"
-        let arguments = ["reset", "Accessibility", bundleID]
-        
-        do {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: tccutilPath)
-            process.arguments = arguments
-            process.standardOutput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
-            try process.run()
-            process.waitUntilExit()
-            
-            // Log result (can't use logger from nonisolated context, use OSLog.app() directly)
-            let log = OSLog.app(category: "PermissionsManager")
-            if process.terminationStatus == 0 {
-                os_log("Reset accessibility permissions for %{public}@", log: log, type: .info, bundleID)
-            } else {
-                os_log("tccutil reset failed with status %d", log: log, type: .error, process.terminationStatus)
-            }
-        } catch {
-            let log = OSLog.app(category: "PermissionsManager")
-            os_log("Failed to run tccutil: %{public}@", log: log, type: .error, error.localizedDescription)
         }
     }
 }

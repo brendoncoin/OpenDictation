@@ -54,8 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         
         // MARK: - Accessibility Permission Check
-        // Check accessibility FIRST - before any other setup.
-        // This prevents the escape key bug by ensuring event taps can be created.
+        // Request access before installing the key monitors. Retry after approval.
         permissionsManager = PermissionsManager()
         permissionsManager?.checkAccessibilityOnLaunch()
         
@@ -213,10 +212,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let pm = permissionsManager {
             logger.debug("Accessibility granted: \(pm.isAccessibilityGranted)")
             logger.debug("Microphone granted: \(pm.isMicrophoneGranted)")
-            
-            // NOTE: Permissions are now requested lazily:
-            // - Accessibility: prompted once per version when hotkey is first pressed
-            // - Microphone: prompted when user first tries to record
         }
     }
     
